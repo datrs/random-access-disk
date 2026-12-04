@@ -83,15 +83,18 @@
 //! }
 //! # }
 
-use async_lock::Mutex;
 use random_access_storage::{BoxFuture, RandomAccess, RandomAccessError};
 use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    future::Future,
     io::SeekFrom,
     path,
+    pin::Pin,
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
     },
+    task::{Context, Poll, Wake, Waker},
 };
 use tokio::{
     fs::{self, OpenOptions},
@@ -148,25 +151,274 @@ mod default;
 )))]
 use default::{get_length_and_block_size, set_sparse, trim};
 
-/// Internal mutable state of [RandomAccessDisk].
+/// The file and what is known about it. Owned by whichever operation is running.
 #[derive(Debug)]
 struct DiskInner {
-    file: Option<fs::File>,
+    file: fs::File,
     length: u64,
     block_size: u64,
     auto_sync: bool,
 }
 
 impl DiskInner {
-    async fn do_truncate(&mut self, length: u64) -> Result<(), RandomAccessError> {
-        self.length = length;
-        let auto_sync = self.auto_sync;
-        let file = self.file.as_ref().expect("self.file was None.");
-        file.set_len(length).await?;
-        if auto_sync {
-            file.sync_all().await?;
+    async fn write(&mut self, offset: u64, data: &[u8]) -> Result<(), RandomAccessError> {
+        self.file.seek(SeekFrom::Start(offset)).await?;
+        self.file.write_all(data).await?;
+        if self.auto_sync {
+            self.file.sync_all().await?;
+        }
+        self.length = self.length.max(offset + data.len() as u64);
+        Ok(())
+    }
+
+    // NOTE(yw): files on disk might be sparse, and sometimes you might want to read a bit of
+    // memory to check if it's formatted or not. Returning zero'd out memory seems like an OK
+    // thing to do. We should probably come back to this at a future point, and determine
+    // whether it's okay to return a fully zero'd out slice. It's a bit weird, because we're
+    // replacing empty data with actual zeroes - which does not reflect the state of the world.
+    async fn read(&mut self, offset: u64, length: u64) -> Result<Vec<u8>, RandomAccessError> {
+        if offset + length > self.length {
+            return Err(RandomAccessError::OutOfBounds {
+                offset,
+                end: Some(offset + length),
+                length: self.length,
+            });
+        }
+        let mut buffer = vec![0; length as usize];
+        self.file.seek(SeekFrom::Start(offset)).await?;
+        let _bytes_read = self.file.read(&mut buffer[..]).await?;
+        Ok(buffer)
+    }
+
+    async fn del(&mut self, offset: u64, length: u64) -> Result<(), RandomAccessError> {
+        if offset > self.length {
+            return Err(RandomAccessError::OutOfBounds {
+                offset,
+                end: None,
+                length: self.length,
+            });
+        };
+        if length == 0 {
+            return Ok(());
+        }
+        // Delete is truncate if up to the current length or more is deleted
+        if offset + length >= self.length {
+            return self.truncate(offset).await;
+        }
+        trim(&mut self.file, offset, length, self.block_size).await?;
+        if self.auto_sync {
+            self.file.sync_all().await?;
         }
         Ok(())
+    }
+
+    async fn truncate(&mut self, length: u64) -> Result<(), RandomAccessError> {
+        self.length = length;
+        self.file.set_len(length).await?;
+        if self.auto_sync {
+            self.file.sync_all().await?;
+        }
+        Ok(())
+    }
+
+    async fn sync_all(&mut self) -> Result<(), RandomAccessError> {
+        if !self.auto_sync {
+            self.file.sync_all().await?;
+        }
+        Ok(())
+    }
+}
+
+/// What an operation returns: bytes for a read, nothing for the rest.
+enum Output {
+    Nothing,
+    Bytes(Vec<u8>),
+}
+
+type OperationResult = Result<Output, RandomAccessError>;
+/// An operation in progress. It owns the file while it runs and hands it back with its result.
+type RunningOperation = BoxFuture<(DiskInner, OperationResult)>;
+/// An operation not started yet: given the file, it starts.
+type QueuedOperation = Box<dyn FnOnce(DiskInner) -> RunningOperation + Send>;
+type OperationId = u64;
+
+/// Every operation on the file, run one at a time in the order they were created.
+///
+/// File operations must not interleave: a read or write is a seek and then the read or write,
+/// and the file has one position. So they run strictly one after another, as JS
+/// random-access-storage's queue runs them. Whoever polls any operation's future drives the
+/// queue from the front: the operation in progress, then the next, and so on. Nobody can wedge
+/// the file by creating an operation and then not polling it, or polling it once and stopping,
+/// because the next operation's future runs it.
+struct OperationQueue {
+    /// The file, while no operation is running.
+    idle_file: Option<DiskInner>,
+    running: Option<(OperationId, RunningOperation)>,
+    queued: VecDeque<(OperationId, QueuedOperation)>,
+    next_id: OperationId,
+    /// Results whose futures have not collected them yet.
+    finished: HashMap<OperationId, OperationResult>,
+    /// Operations whose futures were dropped. They still run, in order, so a write still
+    /// lands; their results are thrown away.
+    abandoned: HashSet<OperationId>,
+}
+
+impl OperationQueue {
+    fn enqueue(&mut self, operation: QueuedOperation) -> OperationId {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.queued.push_back((id, operation));
+        id
+    }
+
+    /// Run operations from the front of the queue until one is waiting on IO or none are left.
+    /// `cx` must wake every task waiting on an operation, not just the caller: the caller may
+    /// stop polling once its own operation is done, while the next one is still running.
+    fn drive(&mut self, cx: &mut Context<'_>, waiters: &Waiters) {
+        loop {
+            if self.running.is_none() {
+                let Some((id, start)) = self.queued.pop_front() else {
+                    return;
+                };
+                let file = self
+                    .idle_file
+                    .take()
+                    .expect("the file is idle when nothing is running");
+                self.running = Some((id, start(file)));
+            }
+            let (id, running) = self.running.as_mut().expect("just made sure");
+            let Poll::Ready((file, result)) = running.as_mut().poll(cx) else {
+                return;
+            };
+            let id = *id;
+            self.running = None;
+            self.idle_file = Some(file);
+            if self.abandoned.remove(&id) {
+                continue;
+            }
+            self.finished.insert(id, result);
+            waiters.wake(id);
+        }
+    }
+}
+
+/// The task waiting on each unfinished operation. Its own lock rather than the queue's: tokio
+/// may wake a task from inside the poll that the queue's lock is held for, and waking must not
+/// need that lock.
+#[derive(Default)]
+struct Waiters(std::sync::Mutex<HashMap<OperationId, Waker>>);
+
+impl Waiters {
+    fn register(&self, id: OperationId, waker: &Waker) {
+        self.0.lock().unwrap().insert(id, waker.clone());
+    }
+
+    fn forget(&self, id: OperationId) {
+        self.0.lock().unwrap().remove(&id);
+    }
+
+    fn wake(&self, id: OperationId) {
+        let waker = self.0.lock().unwrap().get(&id).cloned();
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+    }
+
+    fn wake_all(&self) {
+        let wakers: Vec<Waker> = self.0.lock().unwrap().values().cloned().collect();
+        for waker in wakers {
+            waker.wake();
+        }
+    }
+}
+
+/// What the running operation is polled with: when its IO is ready, every waiting task is
+/// woken, so whichever of them polls next drives the queue on.
+struct WakeEveryWaiter(Arc<Waiters>);
+
+impl Wake for WakeEveryWaiter {
+    fn wake(self: Arc<Self>) {
+        self.0.wake_all();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.0.wake_all();
+    }
+}
+
+/// What a [RandomAccessDisk] instance and its clones share.
+struct Shared {
+    queue: std::sync::Mutex<OperationQueue>,
+    waiters: Arc<Waiters>,
+    wake_every_waiter: Waker,
+}
+
+impl Shared {
+    fn new(file: DiskInner) -> Self {
+        let waiters = Arc::new(Waiters::default());
+        Self {
+            queue: std::sync::Mutex::new(OperationQueue {
+                idle_file: Some(file),
+                running: None,
+                queued: VecDeque::new(),
+                next_id: 0,
+                finished: HashMap::new(),
+                abandoned: HashSet::new(),
+            }),
+            wake_every_waiter: Waker::from(Arc::new(WakeEveryWaiter(waiters.clone()))),
+            waiters,
+        }
+    }
+}
+
+impl std::fmt::Debug for Shared {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let queue = self.queue.lock().unwrap();
+        f.debug_struct("Shared")
+            .field("running", &queue.running.as_ref().map(|(id, _)| id))
+            .field("queued", &queue.queued.len())
+            .finish_non_exhaustive()
+    }
+}
+
+/// The future for one queued operation. Polling it drives the whole queue up to its turn.
+struct OperationFuture {
+    shared: Arc<Shared>,
+    id: OperationId,
+    done: bool,
+}
+
+impl Future for OperationFuture {
+    type Output = OperationResult;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let shared = self.shared.clone();
+        shared.waiters.register(self.id, cx.waker());
+        let mut queue = shared.queue.lock().unwrap();
+        queue.drive(
+            &mut Context::from_waker(&shared.wake_every_waiter),
+            &shared.waiters,
+        );
+        let Some(result) = queue.finished.remove(&self.id) else {
+            return Poll::Pending;
+        };
+        drop(queue);
+        shared.waiters.forget(self.id);
+        self.done = true;
+        Poll::Ready(result)
+    }
+}
+
+impl Drop for OperationFuture {
+    fn drop(&mut self) {
+        if self.done {
+            return;
+        }
+        self.shared.waiters.forget(self.id);
+        let mut queue = self.shared.queue.lock().unwrap();
+        if queue.finished.remove(&self.id).is_none() {
+            queue.abandoned.insert(self.id);
+        }
     }
 }
 
@@ -175,7 +427,7 @@ impl DiskInner {
 pub struct RandomAccessDisk {
     #[allow(dead_code)]
     filename: path::PathBuf,
-    inner: Arc<Mutex<DiskInner>>,
+    shared: Arc<Shared>,
     /// Cached length for synchronous reads via [`RandomAccess::len`].
     length: Arc<AtomicU64>,
 }
@@ -193,105 +445,79 @@ impl RandomAccessDisk {
     pub fn builder(filename: impl AsRef<path::Path>) -> Builder {
         Builder::new(filename)
     }
+
+    /// Queue `operation` behind every operation created before it, and return its future.
+    /// The cached length is updated from the file's when it finishes.
+    fn queue<F>(&self, operation: impl FnOnce(DiskInner) -> F + Send + 'static) -> OperationFuture
+    where
+        F: Future<Output = (DiskInner, OperationResult)> + Send + 'static,
+    {
+        let length = Arc::clone(&self.length);
+        let start: QueuedOperation = Box::new(move |file| {
+            let running = operation(file);
+            Box::pin(async move {
+                let (file, result) = running.await;
+                length.store(file.length, Ordering::Relaxed);
+                (file, result)
+            })
+        });
+        let id = self.shared.queue.lock().unwrap().enqueue(start);
+        OperationFuture {
+            shared: self.shared.clone(),
+            id,
+            done: false,
+        }
+    }
+
+    /// Queue an operation that returns nothing.
+    fn queue_and_forget_output<F>(
+        &self,
+        operation: impl FnOnce(DiskInner) -> F + Send + 'static,
+    ) -> BoxFuture<Result<(), RandomAccessError>>
+    where
+        F: Future<Output = (DiskInner, Result<(), RandomAccessError>)> + Send + 'static,
+    {
+        let queued = self.queue(move |file| async move {
+            let (file, result) = operation(file).await;
+            (file, result.map(|()| Output::Nothing))
+        });
+        Box::pin(async move { queued.await.map(|_| ()) })
+    }
 }
 
 impl RandomAccess for RandomAccessDisk {
     fn write(&self, offset: u64, data: &[u8]) -> BoxFuture<Result<(), RandomAccessError>> {
-        let inner = self.inner.clone();
-        let length_arc = Arc::clone(&self.length);
         let data = data.to_vec();
-        Box::pin(async move {
-            let mut inner = inner.lock().await;
-            let auto_sync = inner.auto_sync;
-            let new_len = offset + (data.len() as u64);
-            {
-                let file = inner.file.as_mut().expect("self.file was None.");
-                file.seek(SeekFrom::Start(offset)).await?;
-                file.write_all(&data).await?;
-                if auto_sync {
-                    file.sync_all().await?;
-                }
-            }
-            if new_len > inner.length {
-                inner.length = new_len;
-                length_arc.store(new_len, Ordering::Relaxed);
-            }
-            Ok(())
+        self.queue_and_forget_output(move |mut file| async move {
+            let result = file.write(offset, &data).await;
+            (file, result)
         })
     }
 
-    // NOTE(yw): disabling clippy here because we files on disk might be sparse,
-    // and sometimes you might want to read a bit of memory to check if it's
-    // formatted or not. Returning zero'd out memory seems like an OK thing to do.
-    // We should probably come back to this at a future point, and determine
-    // whether it's okay to return a fully zero'd out slice. It's a bit weird,
-    // because we're replacing empty data with actual zeroes - which does not
-    // reflect the state of the world.
-    // #[cfg_attr(test, allow(unused_io_amount))]
     fn read(&self, offset: u64, length: u64) -> BoxFuture<Result<Vec<u8>, RandomAccessError>> {
-        let inner = self.inner.clone();
+        let queued = self.queue(move |mut file| async move {
+            let result = file.read(offset, length).await.map(Output::Bytes);
+            (file, result)
+        });
         Box::pin(async move {
-            let mut guard = inner.lock().await;
-            let stored_length = guard.length;
-            if offset + length > stored_length {
-                return Err(RandomAccessError::OutOfBounds {
-                    offset,
-                    end: Some(offset + length),
-                    length: stored_length,
-                });
+            match queued.await? {
+                Output::Bytes(bytes) => Ok(bytes),
+                Output::Nothing => unreachable!("a read returns bytes"),
             }
-            let file = guard.file.as_mut().expect("self.file was None.");
-            let mut buffer = vec![0; length as usize];
-            file.seek(SeekFrom::Start(offset)).await?;
-            let _bytes_read = file.read(&mut buffer[..]).await?;
-            Ok(buffer)
         })
     }
 
     fn del(&self, offset: u64, length: u64) -> BoxFuture<Result<(), RandomAccessError>> {
-        let inner = self.inner.clone();
-        let length_arc = Arc::clone(&self.length);
-        Box::pin(async move {
-            let mut inner = inner.lock().await;
-            if offset > inner.length {
-                return Err(RandomAccessError::OutOfBounds {
-                    offset,
-                    end: None,
-                    length: inner.length,
-                });
-            };
-
-            if length == 0 {
-                // No-op
-                return Ok(());
-            }
-
-            // Delete is truncate if up to the current length or more is deleted
-            if offset + length >= inner.length {
-                inner.do_truncate(offset).await?;
-                length_arc.store(offset, Ordering::Relaxed);
-                return Ok(());
-            }
-
-            let auto_sync = inner.auto_sync;
-            let block_size = inner.block_size;
-            let file = inner.file.as_mut().expect("self.file was None.");
-            trim(file, offset, length, block_size).await?;
-            if auto_sync {
-                file.sync_all().await?;
-            }
-            Ok(())
+        self.queue_and_forget_output(move |mut file| async move {
+            let result = file.del(offset, length).await;
+            (file, result)
         })
     }
 
     fn truncate(&self, length: u64) -> BoxFuture<Result<(), RandomAccessError>> {
-        let inner = self.inner.clone();
-        let length_arc = Arc::clone(&self.length);
-        Box::pin(async move {
-            let mut inner = inner.lock().await;
-            inner.do_truncate(length).await?;
-            length_arc.store(length, Ordering::Relaxed);
-            Ok(())
+        self.queue_and_forget_output(move |mut file| async move {
+            let result = file.truncate(length).await;
+            (file, result)
         })
     }
 
@@ -300,14 +526,9 @@ impl RandomAccess for RandomAccessDisk {
     }
 
     fn sync_all(&self) -> BoxFuture<Result<(), RandomAccessError>> {
-        let inner = self.inner.clone();
-        Box::pin(async move {
-            let inner = inner.lock().await;
-            if !inner.auto_sync {
-                let file = inner.file.as_ref().expect("self.file was None.");
-                file.sync_all().await?;
-            }
-            Ok(())
+        self.queue_and_forget_output(move |mut file| async move {
+            let result = file.sync_all().await;
+            (file, result)
         })
     }
 }
@@ -352,16 +573,15 @@ impl Builder {
         set_sparse(&mut file).await?;
 
         let (length, block_size) = get_length_and_block_size(&file).await?;
-        let length_arc = Arc::new(AtomicU64::new(length));
         Ok(RandomAccessDisk {
             filename: self.filename,
-            inner: Arc::new(Mutex::new(DiskInner {
-                file: Some(file),
+            shared: Arc::new(Shared::new(DiskInner {
+                file,
                 length,
                 auto_sync: self.auto_sync,
                 block_size,
             })),
-            length: length_arc,
+            length: Arc::new(AtomicU64::new(length)),
         })
     }
 }

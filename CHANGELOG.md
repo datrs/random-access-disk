@@ -16,10 +16,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * Use new version of `random-access-storage` that returns owned futures.
 * Bump edition to 2024.
 * Remove `async-trait` dependency.
+* Operations on a file run strictly one at a time, in the order they were created, from a queue.
+  Polling any operation's future drives the queue from the front, so an operation runs even if
+  its own future is never polled, and dropping a future does not cancel its operation: a
+  queued write still happens.
 
 ### Removed
 
 * Drop all `async-std` stuff, we're only using `tokio` now. This removes both the `tokio` and `async-std` features.
+* The `async-lock` dependency.
+
+### Fixed
+
+* An operation polled once and then left alone held the file's lock forever, so every later
+  operation on that file waited forever too. Each operation took an async lock and held it
+  across its file IO, releasing it only when its own future was polled to completion. A
+  hypercore replicator paused partway through a disk read (normal under structured
+  concurrency) could block the core's `append` with no error.
+* An operation created before another but polled after it ran after it. Operations now run in
+  creation order.
 
 
 ## [3.0.1] - 2024-01-09
