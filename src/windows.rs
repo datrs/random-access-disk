@@ -23,7 +23,7 @@ pub async fn set_sparse(file: &mut fs::File) -> Result<(), RandomAccessError> {
             file.as_raw_handle(),
             FSCTL_SET_SPARSE,
             &None::<Option<()>>,
-            std::ptr::null_mut() as *mut (),
+            std::ptr::null_mut::<()>(),
             0,
         )?;
     };
@@ -33,7 +33,7 @@ pub async fn set_sparse(file: &mut fs::File) -> Result<(), RandomAccessError> {
 
 /// Windows-specific trimming of a file to a sparse file
 pub async fn trim(
-    file: &fs::File,
+    file: &mut fs::File,
     offset: u64,
     length: u64,
     _block_size: u64,
@@ -46,7 +46,7 @@ pub async fn trim(
                 offset,
                 beyond_final_zero: offset + length,
             },
-            std::ptr::null_mut() as *mut (),
+            std::ptr::null_mut::<()>(),
             0,
         )?;
     };
@@ -69,16 +69,21 @@ unsafe fn device_io_control<Q: Sized, R: Sized>(
 ) -> Result<usize, RandomAccessError> {
     let mut returned_bytes: DWORD = 0;
 
-    let ret = DeviceIoControl(
-        handle as _,
-        control_code,
-        query as *const _ as LPVOID,
-        std::mem::size_of::<Q>() as DWORD,
-        result as LPVOID,
-        capacity as DWORD,
-        &mut returned_bytes,
-        std::ptr::null_mut(),
-    );
+    // SAFETY: the caller guarantees `handle` is an open file handle and `result` points to at
+    // least `capacity` writable bytes; `query` is a live reference of `size_of::<Q>()` bytes, and
+    // the call is synchronous (no OVERLAPPED), so nothing outlives it.
+    let ret = unsafe {
+        DeviceIoControl(
+            handle as _,
+            control_code,
+            query as *const _ as LPVOID,
+            std::mem::size_of::<Q>() as DWORD,
+            result as LPVOID,
+            capacity as DWORD,
+            &mut returned_bytes,
+            std::ptr::null_mut(),
+        )
+    };
 
     if ret == 0 {
         return Err(RandomAccessError::IO {

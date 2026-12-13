@@ -29,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+* `libc` (enabled by `sparse`) is now a dependency only on Unix, the only platform that uses it.
 * An operation polled once and then left alone held the file's lock forever, so every later
   operation on that file waited forever too. Each operation took an async lock and held it
   across its file IO, releasing it only when its own future was polled to completion. A
