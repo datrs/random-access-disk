@@ -27,7 +27,7 @@
 //! # });
 //! # async fn example() {
 //! use random_access_disk::RandomAccessDisk;
-//! use random_access_storage::RandomAccess;
+//! use random_access_storage::{Bytes, RandomAccess};
 //!
 //! let path = tempfile::Builder::new()
 //!     .prefix("basic")
@@ -35,8 +35,8 @@
 //!     .unwrap()
 //!     .into_temp_path();
 //! let storage = RandomAccessDisk::open(path.to_path_buf()).await.unwrap();
-//! storage.write(0, b"hello").await.unwrap();
-//! storage.write(5, b" world").await.unwrap();
+//! storage.write(0, Bytes::from_static(b"hello")).await.unwrap();
+//! storage.write(5, Bytes::from_static(b" world")).await.unwrap();
 //! assert_eq!(storage.read(0, 11).await.unwrap(), b"hello world");
 //! assert_eq!(storage.len(), 11);
 //! storage.del(5, 2).await.unwrap();
@@ -58,7 +58,7 @@
 //! # example().await;
 //! # });
 //! # async fn example() {
-//! use random_access_storage::RandomAccess;
+//! use random_access_storage::{Bytes, RandomAccess};
 //! use random_access_disk::RandomAccessDisk;
 //! use std::fmt::Debug;
 //!
@@ -71,8 +71,8 @@
 //! async fn write_hello_world<T>(storage: &T)
 //! where T: RandomAccess + Debug + Send,
 //! {
-//!   storage.write(0, b"hello").await.unwrap();
-//!   storage.write(5, b" world").await.unwrap();
+//!   storage.write(0, Bytes::from_static(b"hello")).await.unwrap();
+//!   storage.write(5, Bytes::from_static(b" world")).await.unwrap();
 //! }
 //!
 //! /// Read with swappable storage
@@ -83,7 +83,7 @@
 //! }
 //! # }
 
-use random_access_storage::{BoxFuture, RandomAccess, RandomAccessError};
+use random_access_storage::{BoxFuture, Bytes, RandomAccess, RandomAccessError};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     future::Future,
@@ -486,8 +486,7 @@ impl RandomAccessDisk {
 }
 
 impl RandomAccess for RandomAccessDisk {
-    fn write(&self, offset: u64, data: &[u8]) -> BoxFuture<Result<(), RandomAccessError>> {
-        let data = data.to_vec();
+    fn write(&self, offset: u64, data: Bytes) -> BoxFuture<Result<(), RandomAccessError>> {
         self.queue_and_forget_output(move |mut file| async move {
             let result = file.write(offset, &data).await;
             (file, result)

@@ -1,5 +1,5 @@
 use random_access_disk as rad;
-use random_access_storage::RandomAccess;
+use random_access_storage::{Bytes, RandomAccess};
 use std::io::Read;
 use tempfile::Builder;
 
@@ -25,7 +25,7 @@ async fn can_open_buffer() {
     let file = rad::RandomAccessDisk::open(dir.path().join("2.db"))
         .await
         .unwrap();
-    file.write(0, b"hello").await.unwrap();
+    file.write(0, Bytes::from_static(b"hello")).await.unwrap();
 }
 
 #[async_test]
@@ -37,8 +37,8 @@ async fn can_write() {
     let file = rad::RandomAccessDisk::open(dir.path().join("3.db"))
         .await
         .unwrap();
-    file.write(0, b"hello").await.unwrap();
-    file.write(5, b" world").await.unwrap();
+    file.write(0, Bytes::from_static(b"hello")).await.unwrap();
+    file.write(5, Bytes::from_static(b" world")).await.unwrap();
 }
 
 #[async_test]
@@ -50,8 +50,8 @@ async fn can_read() {
     let file = rad::RandomAccessDisk::open(dir.path().join("4.db"))
         .await
         .unwrap();
-    file.write(0, b"hello").await.unwrap();
-    file.write(5, b" world").await.unwrap();
+    file.write(0, Bytes::from_static(b"hello")).await.unwrap();
+    file.write(5, Bytes::from_static(b" world")).await.unwrap();
     let text = file.read(0, 11).await.unwrap();
     assert_eq!(String::from_utf8(text.to_vec()).unwrap(), "hello world");
 }
@@ -65,8 +65,8 @@ async fn can_truncate_lt() {
     let file = rad::RandomAccessDisk::open(dir.path().join("5.db"))
         .await
         .unwrap();
-    file.write(0, b"hello").await.unwrap();
-    file.write(5, b" world").await.unwrap();
+    file.write(0, Bytes::from_static(b"hello")).await.unwrap();
+    file.write(5, Bytes::from_static(b" world")).await.unwrap();
     file.truncate(7).await.unwrap();
     let text = file.read(0, 7).await.unwrap();
     assert_eq!(String::from_utf8(text.to_vec()).unwrap(), "hello w");
@@ -88,8 +88,8 @@ async fn can_truncate_gt() {
     let file = rad::RandomAccessDisk::open(dir.path().join("6.db"))
         .await
         .unwrap();
-    file.write(0, b"hello").await.unwrap();
-    file.write(5, b" world").await.unwrap();
+    file.write(0, Bytes::from_static(b"hello")).await.unwrap();
+    file.write(5, Bytes::from_static(b" world")).await.unwrap();
     file.truncate(15).await.unwrap();
     let text = file.read(0, 15).await.unwrap();
     assert_eq!(
@@ -114,8 +114,8 @@ async fn can_truncate_eq() {
     let file = rad::RandomAccessDisk::open(dir.path().join("7.db"))
         .await
         .unwrap();
-    file.write(0, b"hello").await.unwrap();
-    file.write(5, b" world").await.unwrap();
+    file.write(0, Bytes::from_static(b"hello")).await.unwrap();
+    file.write(5, Bytes::from_static(b" world")).await.unwrap();
     file.truncate(11).await.unwrap();
     let text = file.read(0, 11).await.unwrap();
     assert_eq!(String::from_utf8(text.to_vec()).unwrap(), "hello world");
@@ -138,9 +138,9 @@ async fn can_len() {
         .await
         .unwrap();
     assert_eq!(file.len(), 0);
-    file.write(0, b"hello").await.unwrap();
+    file.write(0, Bytes::from_static(b"hello")).await.unwrap();
     assert_eq!(file.len(), 5);
-    file.write(5, b" world").await.unwrap();
+    file.write(5, Bytes::from_static(b" world")).await.unwrap();
     assert_eq!(file.len(), 11);
     file.truncate(15).await.unwrap();
     assert_eq!(file.len(), 15);
@@ -158,7 +158,7 @@ async fn can_is_empty() {
         .await
         .unwrap();
     assert!(file.is_empty());
-    file.write(0, b"hello").await.unwrap();
+    file.write(0, Bytes::from_static(b"hello")).await.unwrap();
     assert!(!file.is_empty());
     file.truncate(0).await.unwrap();
     assert!(file.is_empty());
@@ -166,7 +166,7 @@ async fn can_is_empty() {
     assert!(!file.is_empty());
     file.truncate(0).await.unwrap();
     assert!(file.is_empty());
-    file.write(0, b"what").await.unwrap();
+    file.write(0, Bytes::from_static(b"what")).await.unwrap();
     assert!(!file.is_empty());
 }
 
@@ -181,8 +181,8 @@ async fn explicit_no_auto_sync() {
         .build()
         .await
         .unwrap();
-    file.write(0, b"hello").await.unwrap();
-    file.write(5, b" world").await.unwrap();
+    file.write(0, Bytes::from_static(b"hello")).await.unwrap();
+    file.write(5, Bytes::from_static(b" world")).await.unwrap();
     file.truncate(11).await.unwrap();
     file.sync_all().await.unwrap();
     let text = file.read(0, 11).await.unwrap();
@@ -206,8 +206,8 @@ async fn auto_sync() {
         .build()
         .await
         .unwrap();
-    file.write(0, b"hello").await.unwrap();
-    file.write(5, b" world").await.unwrap();
+    file.write(0, Bytes::from_static(b"hello")).await.unwrap();
+    file.write(5, Bytes::from_static(b" world")).await.unwrap();
     file.truncate(11).await.unwrap();
     let text = file.read(0, 11).await.unwrap();
     assert_eq!(String::from_utf8(text.to_vec()).unwrap(), "hello world");
@@ -230,8 +230,8 @@ async fn auto_sync_with_sync_call() {
         .build()
         .await
         .unwrap();
-    file.write(0, b"hello").await.unwrap();
-    file.write(5, b" world").await.unwrap();
+    file.write(0, Bytes::from_static(b"hello")).await.unwrap();
+    file.write(5, Bytes::from_static(b" world")).await.unwrap();
     file.truncate(11).await.unwrap();
     file.sync_all().await.unwrap();
     let text = file.read(0, 11).await.unwrap();
@@ -255,9 +255,11 @@ async fn can_del_short() {
         .build()
         .await
         .unwrap();
-    file.write(0, b"hello").await.unwrap();
-    file.write(5, b" world").await.unwrap();
-    file.write(11, b" people").await.unwrap();
+    file.write(0, Bytes::from_static(b"hello")).await.unwrap();
+    file.write(5, Bytes::from_static(b" world")).await.unwrap();
+    file.write(11, Bytes::from_static(b" people"))
+        .await
+        .unwrap();
     file.del(5, 6).await.unwrap();
     let hello = file.read(0, 5).await.unwrap();
     assert_eq!(String::from_utf8(hello.to_vec()).unwrap(), "hello");
@@ -277,14 +279,19 @@ async fn can_del_long_middle() {
         .build()
         .await
         .unwrap();
-    file.write(0, b"hello").await.unwrap();
+    file.write(0, Bytes::from_static(b"hello")).await.unwrap();
     const MULTI_BLOCK_LEN: usize = 4096 * 3;
     let multi_block = &[0x61_u8; MULTI_BLOCK_LEN];
-    file.write(5, multi_block).await.unwrap();
-    file.write((MULTI_BLOCK_LEN + 5) as u64, b"to all the ")
+    file.write(5, Bytes::copy_from_slice(multi_block))
         .await
         .unwrap();
-    file.write((MULTI_BLOCK_LEN + 16) as u64, b"people")
+    file.write(
+        (MULTI_BLOCK_LEN + 5) as u64,
+        Bytes::from_static(b"to all the "),
+    )
+    .await
+    .unwrap();
+    file.write((MULTI_BLOCK_LEN + 16) as u64, Bytes::from_static(b"people"))
         .await
         .unwrap();
     file.del(5, MULTI_BLOCK_LEN as u64).await.unwrap();
@@ -320,7 +327,7 @@ async fn can_del_long_exact_block() {
         .unwrap();
     const BLOCK_LEN: usize = 4096;
     let block = &[0x61_u8; BLOCK_LEN + 1];
-    file.write(0, block).await.unwrap();
+    file.write(0, Bytes::copy_from_slice(block)).await.unwrap();
     file.del(0, BLOCK_LEN as u64).await.unwrap();
     let zeros = file.read(0, 5).await.unwrap();
     assert_eq!(zeros, vec![0; 5]);
@@ -340,10 +347,12 @@ async fn can_del_long_more_than_block() {
         .build()
         .await
         .unwrap();
-    file.write(0, b"hello").await.unwrap();
+    file.write(0, Bytes::from_static(b"hello")).await.unwrap();
     const MORE_THAN_BLOCK_LEN: usize = 4096 + 1000;
     let more_than_block = &[0x61_u8; MORE_THAN_BLOCK_LEN + 1];
-    file.write(5, more_than_block).await.unwrap();
+    file.write(5, Bytes::copy_from_slice(more_than_block))
+        .await
+        .unwrap();
     file.del(5, MORE_THAN_BLOCK_LEN as u64).await.unwrap();
     let zeros = file.read(5, 5).await.unwrap();
     assert_eq!(zeros, vec![0; 5]);
@@ -352,7 +361,9 @@ async fn can_del_long_more_than_block() {
 
     const EXACT_TO_THIRD_BLOCK_LEN: usize = 4096 * 2 - 5;
     let exact_to_third_block = &[0x61_u8; EXACT_TO_THIRD_BLOCK_LEN + 1];
-    file.write(5, exact_to_third_block).await.unwrap();
+    file.write(5, Bytes::copy_from_slice(exact_to_third_block))
+        .await
+        .unwrap();
     file.del(5, EXACT_TO_THIRD_BLOCK_LEN as u64).await.unwrap();
     let zeros = file.read(5, 5).await.unwrap();
     assert_eq!(zeros, vec![0; 5]);

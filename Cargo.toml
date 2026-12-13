@@ -11,7 +11,7 @@ edition = "2024"
 
 [dependencies]
 mkdirp = "1.0.0"
-random-access-storage = "=6.0.0-alpha"
+random-access-storage = "6.0.0"
 tokio = { version = "1.27.0", features = ["fs", "io-util"] }
 libc = { version = "0.2", optional = true }
 

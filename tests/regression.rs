@@ -1,5 +1,5 @@
 use random_access_disk as rad;
-use random_access_storage::RandomAccess;
+use random_access_storage::{Bytes, RandomAccess};
 use std::env;
 use tempfile::Builder;
 
@@ -16,7 +16,7 @@ async fn regress_1() {
     let file = rad::RandomAccessDisk::open(dir.path().join("regression-1.db"))
         .await
         .unwrap();
-    file.write(27, b"").await.unwrap();
+    file.write(27, Bytes::from_static(b"")).await.unwrap();
     file.read(13, 5).await.unwrap();
 }
 
@@ -29,5 +29,5 @@ async fn regress_2() {
     let mut dir = env::temp_dir();
     dir.push("regression-2.db");
     let file = rad::RandomAccessDisk::open(dir).await.unwrap();
-    file.write(27, b"").await.unwrap();
+    file.write(27, Bytes::from_static(b"")).await.unwrap();
 }

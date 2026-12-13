@@ -13,7 +13,7 @@ use std::{
 };
 
 use random_access_disk::RandomAccessDisk;
-use random_access_storage::RandomAccess;
+use random_access_storage::{Bytes, RandomAccess};
 
 const PATIENCE: Duration = Duration::from_secs(5);
 
@@ -37,7 +37,10 @@ fn poll_once<F: Future>(future: std::pin::Pin<&mut F>) -> Poll<F::Output> {
 #[tokio::test]
 async fn an_operation_polled_once_and_abandoned_does_not_block_the_next() {
     let (storage, _path) = storage("paused").await;
-    storage.write(0, b"hello").await.unwrap();
+    storage
+        .write(0, Bytes::from_static(b"hello"))
+        .await
+        .unwrap();
 
     let mut paused_read = pin!(storage.read(0, 5));
     assert!(
@@ -45,7 +48,7 @@ async fn an_operation_polled_once_and_abandoned_does_not_block_the_next() {
         "precondition: the read is waiting on IO"
     );
 
-    tokio::time::timeout(PATIENCE, storage.write(5, b" world"))
+    tokio::time::timeout(PATIENCE, storage.write(5, Bytes::from_static(b" world")))
         .await
         .expect("the write waited forever behind the paused read")
         .unwrap();
@@ -56,7 +59,7 @@ async fn an_operation_polled_once_and_abandoned_does_not_block_the_next() {
 #[tokio::test]
 async fn an_operation_never_polled_still_runs_before_later_ones() {
     let (storage, _path) = storage("never-polled").await;
-    let _never_polled_write = storage.write(0, b"first");
+    let _never_polled_write = storage.write(0, Bytes::from_static(b"first"));
 
     let read = tokio::time::timeout(PATIENCE, storage.read(0, 5))
         .await
@@ -69,8 +72,8 @@ async fn an_operation_never_polled_still_runs_before_later_ones() {
 #[tokio::test]
 async fn operations_run_in_creation_order_whatever_order_they_are_polled_in() {
     let (storage, _path) = storage("order").await;
-    let first = storage.write(0, b"aaaaa");
-    let second = storage.write(0, b"bbbbb");
+    let first = storage.write(0, Bytes::from_static(b"aaaaa"));
+    let second = storage.write(0, Bytes::from_static(b"bbbbb"));
 
     second.await.unwrap();
     first.await.unwrap();
@@ -81,7 +84,7 @@ async fn operations_run_in_creation_order_whatever_order_they_are_polled_in() {
 #[tokio::test]
 async fn a_dropped_write_still_happens() {
     let (storage, _path) = storage("dropped").await;
-    drop(storage.write(0, b"kept"));
+    drop(storage.write(0, Bytes::from_static(b"kept")));
     assert_eq!(storage.read(0, 4).await.unwrap(), b"kept");
 }
 
@@ -100,7 +103,10 @@ impl Wake for Recorder {
 #[tokio::test]
 async fn a_waiting_task_is_woken_after_another_task_stops_driving() {
     let (storage, _path) = storage("handover").await;
-    storage.write(0, b"hello").await.unwrap();
+    storage
+        .write(0, Bytes::from_static(b"hello"))
+        .await
+        .unwrap();
     let mut first = pin!(storage.read(0, 5));
     let mut second = pin!(storage.read(0, 5));
 

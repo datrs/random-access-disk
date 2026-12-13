@@ -2,7 +2,7 @@ use std::time::{Duration, Instant};
 
 use criterion::{Criterion, black_box, criterion_group, criterion_main};
 use random_access_disk as rad;
-use random_access_storage::RandomAccess;
+use random_access_storage::{Bytes, RandomAccess};
 
 fn bench_write_hello_world(c: &mut Criterion) {
     c.bench_function("write hello world", |b| {
@@ -18,8 +18,8 @@ async fn write_hello_world(iters: u64) -> Duration {
     for _ in 0..iters {
         black_box(
             async {
-                file.write(0, b"hello").await.unwrap();
-                file.write(5, b" world").await.unwrap();
+                file.write(0, Bytes::from_static(b"hello")).await.unwrap();
+                file.write(5, Bytes::from_static(b" world")).await.unwrap();
             }
             .await,
         );
@@ -37,8 +37,8 @@ fn bench_read_hello_world(c: &mut Criterion) {
 #[allow(clippy::unit_arg)]
 async fn read_hello_world(iters: u64) -> Duration {
     let file = create_file("2.db").await;
-    file.write(0, b"hello").await.unwrap();
-    file.write(5, b" world").await.unwrap();
+    file.write(0, Bytes::from_static(b"hello")).await.unwrap();
+    file.write(5, Bytes::from_static(b" world")).await.unwrap();
     let start = Instant::now();
     for _ in 0..iters {
         black_box(
@@ -65,8 +65,8 @@ async fn read_write_hello_world(iters: u64) -> Duration {
     for _ in 0..iters {
         black_box(
             async {
-                file.write(0, b"hello").await.unwrap();
-                file.write(5, b" world").await.unwrap();
+                file.write(0, Bytes::from_static(b"hello")).await.unwrap();
+                file.write(5, Bytes::from_static(b" world")).await.unwrap();
                 let _text = file.read(0, 11).await.unwrap();
             }
             .await,
@@ -89,7 +89,9 @@ async fn write_del_hello_world(iters: u64) -> Duration {
     for _ in 0..iters {
         black_box(
             async {
-                file.write(0, b"hello world").await.unwrap();
+                file.write(0, Bytes::from_static(b"hello world"))
+                    .await
+                    .unwrap();
                 file.del(0, 5).await.unwrap();
                 file.del(5, 6).await.unwrap();
             }

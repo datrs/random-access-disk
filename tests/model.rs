@@ -2,7 +2,7 @@ use self::Op::*;
 use proptest::{prelude::*, test_runner::FileFailurePersistence};
 use proptest_derive::Arbitrary;
 use random_access_disk::RandomAccessDisk;
-use random_access_storage::RandomAccess;
+use random_access_storage::{Bytes, RandomAccess};
 use tempfile::Builder;
 
 const MAX_FILE_SIZE: u64 = 50000;
@@ -86,7 +86,7 @@ async fn assert_implementation_matches_model(ops: Vec<Op>) -> bool {
                     model.resize(end as usize, 0);
                 }
                 implementation
-                    .write(offset, data)
+                    .write(offset, Bytes::copy_from_slice(data))
                     .await
                     .expect("Writes should be successful.");
                 model[offset as usize..end as usize].copy_from_slice(data);
