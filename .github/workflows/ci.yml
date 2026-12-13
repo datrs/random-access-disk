@@ -34,6 +34,8 @@ jobs:
       run: |
         cargo check --no-default-features
         cargo check --no-default-features --features sparse
+        cargo test --no-default-features
+        cargo test --no-default-features --features sparse
 
   test-windows:
     runs-on: windows-latest
@@ -47,6 +49,8 @@ jobs:
         run: |
           cargo check --no-default-features
           cargo check --no-default-features --features sparse
+          cargo test --no-default-features
+          cargo test --no-default-features --features sparse
 
   test-macos:
     runs-on: macos-latest
@@ -60,6 +64,8 @@ jobs:
         run: |
           cargo check --no-default-features
           cargo check --no-default-features --features sparse
+          cargo test --no-default-features
+          cargo test --no-default-features --features sparse
 
   build-extra:
     runs-on: ubuntu-latest
