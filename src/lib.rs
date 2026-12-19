@@ -186,7 +186,17 @@ impl DiskInner {
         }
         let mut buffer = vec![0; length as usize];
         self.file.seek(SeekFrom::Start(offset)).await?;
-        let _bytes_read = self.file.read(&mut buffer[..]).await?;
+        // One `read` may return less than asked for: tokio reads at most 2 MiB at a time. Not
+        // `read_exact`, because `self.length` can be past the end of the file (an empty write
+        // beyond it), and what is not there reads as zeroes.
+        let mut filled = 0;
+        while filled < buffer.len() {
+            let bytes_read = self.file.read(&mut buffer[filled..]).await?;
+            if bytes_read == 0 {
+                break;
+            }
+            filled += bytes_read;
+        }
         Ok(buffer)
     }
 
