@@ -15,6 +15,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+
+
+## [4.1.1] - 2026-12-20
+
+### Added
+
+### Changed
+
+### Removed
+
 ### Fixed
 
 * Reads of more than 2 MiB returned zeroes after the first 2 MiB, with no error.
@@ -239,7 +249,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ```
 
 <!-- next-url -->
-[Unreleased]: https://github.com/datrs/random-access-disk/compare/v4.1.0...HEAD
+[Unreleased]: https://github.com/datrs/random-access-disk/compare/v4.1.1...HEAD
+[4.1.1]: https://github.com/datrs/random-access-disk/compare/v4.1.0...v4.1.1
 [4.1.0]: https://github.com/datrs/random-access-disk/compare/v3.0.1...v4.1.0
 [3.0.1]: https://github.com/datrs/random-access-disk/compare/v3.0.0...v3.0.1
 [3.0.0]: https://github.com/datrs/random-access-disk/compare/v2.0.0...v3.0.0
