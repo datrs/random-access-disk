@@ -35,8 +35,14 @@
 //!     .unwrap()
 //!     .into_temp_path();
 //! let storage = RandomAccessDisk::open(path.to_path_buf()).await.unwrap();
-//! storage.write(0, Bytes::from_static(b"hello")).await.unwrap();
-//! storage.write(5, Bytes::from_static(b" world")).await.unwrap();
+//! storage
+//!     .write(0, Bytes::from_static(b"hello"))
+//!     .await
+//!     .unwrap();
+//! storage
+//!     .write(5, Bytes::from_static(b" world"))
+//!     .await
+//!     .unwrap();
 //! assert_eq!(storage.read(0, 11).await.unwrap(), b"hello world");
 //! assert_eq!(storage.len(), 11);
 //! storage.del(5, 2).await.unwrap();
