@@ -31,3 +31,22 @@ async fn regress_2() {
     let file = rad::RandomAccessDisk::open(dir).await.unwrap();
     file.write(27, Bytes::from_static(b"")).await.unwrap();
 }
+
+#[async_test]
+// postmortem: `tokio::fs::File` reads at most 2 MiB per call. We called `.read()` once and ignored
+// how much it read, so the rest of a larger read came back as zeroes.
+async fn reads_larger_than_tokio_reads_at_once_are_complete() {
+    let dir = Builder::new()
+        .prefix("random-access-disk")
+        .tempdir()
+        .unwrap();
+    let file = rad::RandomAccessDisk::open(dir.path().join("large-read.db"))
+        .await
+        .unwrap();
+    // 251 is prime, so a chunk read into the wrong place does not match.
+    let data: Vec<u8> = (0..5 * 1024 * 1024).map(|i| (i % 251) as u8).collect();
+    file.write(3, Bytes::from(data.clone())).await.unwrap();
+    let read = file.read(3, data.len() as u64).await.unwrap();
+    // Not assert_eq, which would print megabytes.
+    assert!(read == data, "the read does not match what was written");
+}

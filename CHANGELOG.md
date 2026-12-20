@@ -15,7 +15,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+### Fixed
 
+* Reads of more than 2 MiB returned zeroes after the first 2 MiB, with no error.
 
 ## [4.1.0] - 2026-12-14
 
